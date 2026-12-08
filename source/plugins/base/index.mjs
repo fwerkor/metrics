@@ -1,3 +1,5 @@
+import {fetchRepositoryPages} from "./repository-pages.mjs"
+
 /**
  * Base plugin is a special plugin because of historical reasons.
  * It populates initial data object directly instead of returning a result like others plugins
@@ -143,42 +145,20 @@ export default async function({login, graphql, rest, data, q, queries, imports, 
       }
       //Query repositories from GitHub API
       for (const type of ({user: ["repositories", "repositoriesContributedTo"], organization: ["repositories"]}[account] ?? [])) {
-        //Iterate through repositories
-        let cursor = null
-        let pushed = 0
-        const options = {repositories: {forks, affiliations, constraints: ""}, repositoriesContributedTo: {forks: "", affiliations: "", constraints: ", includeUserRepositories: false, contributionTypes: COMMIT"}}[type] ?? null
+        const options = {repositories: {forks, affiliations, constraints: ""}, repositoriesContributedTo: {forks: "", affiliations: "", constraints: ", includeUserRepositories: false, contributionTypes: COMMIT"}}[type]
         data.user[type] = data.user[type] ?? {}
-        data.user[type].nodes = data.user[type].nodes ?? []
-        do {
-          console.debug(`metrics/compute/${login}/base > retrieving ${type} after ${cursor}`)
-          const request = {}
-          try {
-            Object.assign(request, await graphql(queries.base.repositories({login, account, type, after: cursor ? `after: "${cursor}"` : "", repositories: Math.min(repositories, {user: _batch, organization: Math.min(25, _batch)}[account]), ...options})))
-          }
-          catch (error) {
-            console.debug(`metrics/compute/${login}/base > failed to retrieve ${_batch} repositories after ${cursor}, this is probably due to an API timeout, halving batch`)
-            _batch = Math.floor(_batch / 2)
-            if (_batch < 1) {
-              console.debug(`metrics/compute/${login}/base > failed to retrieve repositories, cannot halve batch anymore`)
-              throw error
-            }
-            continue
-          }
-          const {[account]: {[type]: {edges = [], nodes = []} = {}}} = request
-          cursor = edges?.[edges?.length - 1]?.cursor
-          data.user[type].nodes.push(...nodes)
-          pushed = nodes.length
-          console.debug(`metrics/compute/${login}/base > retrieved ${pushed} ${type} after ${cursor}`)
-          if (pushed < repositories) {
-            console.debug(`metrics/compute/${login}/base > retrieved less repositories than expected, probably no more to fetch`)
-            break
-          }
-        }
-        while ((pushed) && (cursor) && ((data.user.repositories?.nodes?.length ?? 0) + (data.user.repositoriesContributedTo?.nodes?.length ?? 0) < repositories))
-        //Limit repositories
-        console.debug(`metrics/compute/${login}/base > keeping only ${repositories} ${type}`)
-        data.user[type].nodes.splice(repositories)
-        console.debug(`metrics/compute/${login}/base > loaded ${data.user[type].nodes.length} ${type}`)
+        const result = await fetchRepositoryPages({
+          limit: repositories,
+          batch: Math.min(account === "organization" ? 25 : 100, _batch),
+          fetchPage: async ({cursor, first}) => {
+            const request = await graphql(queries.base.repositories({login, account, type, after: cursor ? `after: "${cursor}"` : "", repositories: first, ...options}))
+            return request[account][type]
+          },
+          onRetry: ({first, cursor, error}) => console.debug(`metrics/compute/${login}/base > retrying ${type} after ${cursor} with smaller batch than ${first}: ${error.message}`),
+        })
+        _batch = Math.min(_batch, result.batch)
+        data.user[type].nodes = result.nodes
+        console.debug(`metrics/compute/${login}/base > loaded ${result.nodes.length} ${type}`)
       }
       //Fetch missing packages count from ghcr.io using REST API (as GraphQL API does not support it yet)
       try {
