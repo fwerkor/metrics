@@ -1,5 +1,25 @@
 import {fetchRepositoryPages} from "./repository-pages.mjs"
 
+/**Count organizations using the memberships visible to the authenticated user. */
+export async function fetchAuthenticatedOrganizationCount(rest) {
+  const organizations = new Set()
+  for (let page = 1; ; page++) {
+    const {data} = await rest.orgs.listForAuthenticatedUser({per_page: 100, page})
+    if (!Array.isArray(data))
+      throw new Error("Invalid organization page")
+    for (const organization of data) {
+      const id = organization.node_id ?? organization.id ?? organization.login
+      if (!id)
+        throw new Error("Invalid organization entry")
+      if (organizations.has(id))
+        throw new Error("Organization pagination did not advance")
+      organizations.add(id)
+    }
+    if (data.length < 100)
+      return organizations.size
+  }
+}
+
 /**
  * Base plugin is a special plugin because of historical reasons.
  * It populates initial data object directly instead of returning a result like others plugins
@@ -88,6 +108,12 @@ export default async function({login, graphql, rest, data, q, queries, imports, 
             data.user.calendar = {contributionCalendar: {weeks: []}}
           }
         }
+      }
+      //GraphQL's user.organizations omits some memberships even with read:org.
+      //The authenticated REST endpoint includes private memberships for this account.
+      if ((account === "user") && (conf.authenticated === login)) {
+        data.user.organizations = {totalCount: await fetchAuthenticatedOrganizationCount(rest)}
+        console.debug(`metrics/compute/${login}/base > loaded ${data.user.organizations.totalCount} authenticated organizations`)
       }
       //Query contributions collection over account lifetime instead of last year
       if (account === "user") {
